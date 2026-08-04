@@ -1,315 +1,384 @@
-import { Request, Response } from 'express';
-import { PrismaClient } from '../generated/prisma';
-import { inngest } from '../shared/inngest';
-const prisma = new PrismaClient();
+import { Request, Response, NextFunction } from 'express';
+import { prisma } from '../config/prisma.js';
+import { inngest } from '../inngest/index.js';
 
-interface AuthenticatedRequest extends Request {
-  user?: {
-    id: number;
-  };
+interface OrderItemInput {
+  productId: string;
+  quantity: number;
 }
 
-/**
- * @desc    Create a new order
- * @route   POST /api/orders
- * @access  Private
- */
-export const createOrder = async (req: AuthenticatedRequest, res: Response) => {
+interface ShippingAddressInput {
+  label: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+  lat: number;
+  lng: number;
+}
+
+// ----------------------------------------------------------------------
+// Create order
+// POST /api/orders
+// ----------------------------------------------------------------------
+export const createOrder = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
   try {
-    const { items, shippingaddress, paymentMethod } = req.body;
+    const userId = Number((req as any).user?.id || req.body.userId);
+    const {
+      items,
+      shippingAddress,
+      paymentMethod = 'card',
+      deliveryFee = 0,
+      tax = 0,
+    }: {
+      items: OrderItemInput[];
+      shippingAddress: ShippingAddressInput;
+      paymentMethod?: string;
+      deliveryFee?: number;
+      tax?: number;
+    } = req.body;
 
-    if (!items || items.length === 0) {
-      return res.status(400).json({ message: 'No order items provided' });
-    }
-
-    if (!shippingaddress) {
-      return res.status(400).json({ message: 'Shipping address is required' });
-    }
-
-    const productIds = items.map((i: any) => i.product);
-    
-    const products = await prisma.product.findMany({
-      where: { id: { in: productIds } }
-    });
-
-    const productMap: Record<string, typeof products[0]> = {};
-    products.forEach((p) => {
-      productMap[p.id] = p;
-    });
-
-    const orderItems = [];
-    let calculatedSubtotal = 0;
-
-    for (const item of items) {
-      const dbProduct = productMap[item.product];
-
-      if (!dbProduct) {
-        return res.status(404).json({ message: `Product ${item.product} not found` });
-      }
-
-      const requestedQty = item.quantity || item.qty || 1;
-      const currentStock = dbProduct.stock ?? 0;
-
-      if (currentStock < requestedQty) {
-        return res.status(400).json({ message: `Product "${dbProduct.name}" is out of stock.` });
-      }
-
-      calculatedSubtotal += dbProduct.price * requestedQty;
-
-      orderItems.push({
-        productId: dbProduct.id,
-        name: dbProduct.name,
-        image: dbProduct.image,
-        price: dbProduct.price,
-        qty: requestedQty,
-        unit: dbProduct.unit,
+    // 1. Basic validation
+    if (!userId || isNaN(userId) || !items || !Array.isArray(items) || items.length === 0 || !shippingAddress) {
+      res.status(400).json({
+        success: false,
+        message: 'Missing required fields: userId, items array, and shippingAddress are mandatory.',
       });
+      return;
     }
 
-    const deliveryFee = calculatedSubtotal > 20 ? 0 : 1.99;
-    const tax = Math.round(calculatedSubtotal * 0.08 * 100) / 100;
-    const total = Math.round((calculatedSubtotal + deliveryFee + tax) * 100) / 100;
+    // 2. Verify user exists
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+    });
 
-    // 2. Wrap atomic operations in a transaction
-    const transactionResult = await prisma.$transaction(async (tx) => {
-      const updatedProductsSummary = [];
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        message: `User with ID ${userId} not found.`,
+      });
+      return;
+    }
 
-      for (const item of orderItems) {
-        const updatedProduct = await tx.product.update({
-          where: { id: item.productId }, 
-          data: { stock: { decrement: item.qty } }
-        });
+    // 3. Verify stock, decrement atomically, and create order inside transaction
+    const newOrder = await prisma.$transaction(async (tx) => {
+      let subtotal = 0;
+      const verifiedItems = [];
 
-        if ((updatedProduct.stock ?? 0) < 0) {
-          throw new Error(`Concurrency limit exceeded: ${item.name} went out of stock.`);
+      for (const item of items) {
+        // Atomic stock decrement with gte constraint prevents race conditions
+        const product = await tx.product.update({
+          where: {
+            id: item.productId,
+            stock: { gte: item.quantity },
+          },
+          data: {
+            stock: {
+              decrement: item.quantity,
+            },
+          },
+        }).catch(() => null);
+
+        if (!product) {
+          throw new Error(`Insufficient stock or invalid product ID: ${item.productId}`);
         }
 
-        updatedProductsSummary.push({
-          productId: updatedProduct.id,
-          name: updatedProduct.name,
-          newStock: updatedProduct.stock ?? 0,
+        const itemSubtotal = product.price * item.quantity;
+        subtotal += itemSubtotal;
+
+        verifiedItems.push({
+          productId: product.id,
+          name: product.name,
+          price: product.price,
+          quantity: item.quantity,
+          image: product.image ?? null,
         });
       }
 
-      const newOrder = await tx.order.create({
+      const total = subtotal + deliveryFee + tax;
+
+      const statusHistory = [
+        {
+          status: 'Placed',
+          timestamp: new Date().toISOString(),
+          message: 'Order has been placed successfully.',
+        },
+      ];
+
+      const deliveryOtp = Math.floor(1000 + Math.random() * 9000).toString();
+
+      return await tx.order.create({
         data: {
-          userId: req.user!.id,
-          items: orderItems,
-          shippingaddress: shippingaddress,
-          paymentMethod: paymentMethod || 'card',
-          subtotal: calculatedSubtotal,
+          userId,
+          items: verifiedItems as any,
+          shippingaddress: shippingAddress as any,
+          paymentMethod,
+          subtotal,
           deliveryFee,
           tax,
           total,
           status: 'Placed',
-          statusHistory: [
-            { 
-              status: 'Placed', 
-              note: 'Order Placed Successfully', 
-              timestamp: new Date().toISOString() 
-            }
-          ] as any // Safely cast if using Prisma's Json type field
-        }
+          statusHistory: statusHistory as any,
+          deliveryOtp,
+          isPaid: paymentMethod === 'card',
+        },
       });
-
-      return { newOrder, updatedProductsSummary };
     });
 
-    // FIXED: Destructured matching the returned key "newOrder"
-    const { newOrder, updatedProductsSummary } = transactionResult;
-
-    // 3. Cleanly batch-send actual processed stock update events to Inngest
-    const inngestEvents = updatedProductsSummary.map((product) => ({
-      name: "inventory/stock.updated",
-      data: {
-        productId: product.productId,
-        productName: product.name,
-        currentStock: product.newStock,
-        updatedAt: new Date().toISOString(),
+    // 4. Batch Inngest event dispatching
+    const events = [
+      ...items.map((item) => ({
+        name: 'inventory/stock.updated',
+        data: {
+          productId: item.productId,
+          quantityDecremented: item.quantity,
+        },
+      })),
+      {
+        name: 'order/placed',
+        data: {
+          orderId: newOrder.id,
+          userId: newOrder.userId,
+        },
       },
-      user: {
-        external_id: String(req.user!.id),
-      }
-    }));
+    ];
 
-    // Send everything to Inngest cleanly
-    if (inngestEvents.length > 0) {
-      await inngest.send(inngestEvents);
-    }
-    
-    await inngest.send({
-      name: 'order/placed',
-      data: { orderId: newOrder.id },
-      user: { external_id: String(req.user!.id) }
+    await inngest.send(events);
+
+    res.status(201).json({
+      success: true,
+      message: 'Order created successfully',
+      data: newOrder,
     });
-
-    if (paymentMethod === 'card') {
-      // Your Stripe integration link logic would go here
-    }
-
-    return res.status(201).json({ order: newOrder });
-
   } catch (error: any) {
-    console.error('Order creation handler crashed:', error);
-    return res.status(500).json({ message: 'An error occurred during order generation', error: error.message });
+    console.error('Error creating order:', error);
+    res.status(400).json({
+      success: false,
+      message: error.message || 'Failed to create order',
+    });
   }
 };
 
-/**
- * @desc    Get user's orders
- * @route   GET /api/orders
- * @access  Private
- */
-export const getUserOrders = async (req: AuthenticatedRequest, res: Response) => {
+// ----------------------------------------------------------------------
+// Get orders for user
+// GET /api/orders
+// ----------------------------------------------------------------------
+export const getUserOrders = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
   try {
     const { status } = req.query;
+    const userId = Number((req as any).user?.id || req.params.userId);
 
-    const where: any = {
-      userId: req.user!.id,
-      NOT: {
-        paymentMethod: 'card',
-        isPaid: false
-      }
-    };
-
-    if (status && status !== 'all') {
-      where.status = status;
+    if (!userId || isNaN(userId)) {
+      res.status(400).json({
+        success: false,
+        message: 'Invalid or missing user ID',
+      });
+      return;
     }
 
+    const statusFilter = status ? { status: String(status) } : {};
+
     const orders = await prisma.order.findMany({
-      where,
-      include: {
-        deliveryPartner: {
-          select: { name: true, phone: true }
-        }
+      where: {
+        userId,
+        ...statusFilter,
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: {
+        createdAt: 'desc',
+      },
+      include: {
+        deliverypartner: {
+          select: { name: true, phone: true },
+        },
+      },
     });
 
-    return res.json({ orders });
-  } catch (error: any) {
-    return res.status(500).json({ message: 'Error retrieving user orders', error: error.message });
+    res.status(200).json({
+      success: true,
+      count: orders.length,
+      data: orders,
+    });
+  } catch (error) {
+    next(error);
   }
 };
 
-/**
- * @desc    Get single order
- * @route   GET /api/orders/:id
- * @access  Private
- */
-export const getOrder = async (req: AuthenticatedRequest, res: Response) => {
+// ----------------------------------------------------------------------
+// Get single order
+// GET /api/orders/:id
+// ----------------------------------------------------------------------
+export const getOrders = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
   try {
+    const rawUserId = (req as any).user?.id;
+    const userId = rawUserId ? Number(rawUserId) : undefined;
+
     const order = await prisma.order.findFirst({
-      where: { 
-        id: req.params.id as string, 
-        userId: req.user!.id 
+      where: {
+        id: req.params.id,
+        ...(userId ? { userId } : {}),
       },
       include: {
-        deliveryPartner: {
-          select: { name: true, phone: true, avatar: true, vehicleType: true }
-        }
-      }
+        deliverypartner: {
+          select: { name: true, phone: true, avatar: true, vehicleType: true },
+        },
+      },
     });
 
     if (!order) {
-      return res.status(404).json({ message: 'Order not found' });
+      res.status(404).json({
+        success: false,
+        message: 'Order not found',
+      });
+      return;
     }
 
-    return res.json({ order });
-  } catch (error: any) {
-    return res.status(500).json({ message: 'Error retrieving order details', error: error.message });
+    res.status(200).json({
+      success: true,
+      data: order,
+    });
+  } catch (error) {
+    next(error);
   }
 };
 
-/**
- * @desc    Update order status (Admin/System)
- * @route   PUT /api/orders/:id/status
- * @access  Private (Admin Only)
- */
-export const updateOrderStatus = async (req: AuthenticatedRequest, res: Response) => {
+// ----------------------------------------------------------------------
+// Update order status
+// PATCH or PUT /api/orders/:id/status
+// ----------------------------------------------------------------------
+export const updateOrderStatus = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
   try {
     const { status, note } = req.body;
+    const { id } = req.params;
 
     if (!status) {
-      return res.status(400).json({ message: 'Status property is required' });
+      res.status(400).json({
+        success: false,
+        message: 'Order status is required',
+      });
+      return;
     }
 
     const order = await prisma.order.findUnique({
-      where: { id: req.params.id as string },
+      where: { id },
     });
 
     if (!order) {
-      return res.status(404).json({ message: 'Order not found' });
+      res.status(404).json({
+        success: false,
+        message: 'Order not found',
+      });
+      return;
     }
 
-    const currentHistory = Array.isArray(order.statusHistory) 
-      ? (order.statusHistory as any[]) 
-      : [];
-
-    const updatedHistory = [
-      ...currentHistory,
-      {
-        status,
-        note: note || `Order status updated to ${status}`,
-        timestamp: new Date().toISOString()
-      }
-    ];
+    const history = (Array.isArray(order.statusHistory) ? order.statusHistory : []) as any[];
+    history.push({
+      status,
+      timestamp: new Date().toISOString(),
+      message: note || `Order ${status.toLowerCase()}`,
+    });
 
     const updatedOrder = await prisma.order.update({
-      where: { id: order.id },
+      where: { id },
       data: {
         status,
-        statusHistory: updatedHistory as any
-      }
+        statusHistory: history,
+      },
     });
 
-    return res.json({ order: updatedOrder });
-
-  } catch (error: any) {
-    console.error('Failed to patch order status:', error);
-    return res.status(500).json({ message: 'Error updating order status timeline', error: error.message });
+    res.status(200).json({
+      success: true,
+      message: 'Order status updated successfully',
+      order: updatedOrder,
+    });
+  } catch (error) {
+    next(error);
   }
 };
 
-/**
- * @desc    Get all orders (Admin)
- * @route   GET /api/orders/all
- * @access  Private (Admin Only)
- */
-export const getAllOrders = async (req: AuthenticatedRequest, res: Response) => {
+// ----------------------------------------------------------------------
+// Get all orders (admin)
+// GET /api/orders/all
+// ----------------------------------------------------------------------
+export const getAllOrders = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
   try {
     const orders = await prisma.order.findMany({
-      where: { NOT: [{ paymentMethod: 'card', isPaid: false }] },
+      where: {
+        NOT: [{ paymentMethod: 'card', isPaid: false }],
+      },
       include: {
         user: { select: { name: true, email: true } },
-        deliveryPartner: {
-          select: { name: true, phone: true }
-        },
+        deliverypartner: { select: { name: true, phone: true } },
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
     });
 
-    return res.json({ orders });
-  } catch (error: any) {
-    return res.status(500).json({ message: 'Error fetching all orders', error: error.message });
+    res.status(200).json({
+      success: true,
+      count: orders.length,
+      orders,
+    });
+  } catch (error) {
+    next(error);
   }
 };
 
-/**
- * @desc    Get Order Location
- * @route   GET /api/orders/:id/location
- * @access  Private
- */
-export const getOrderLocation = async (req: AuthenticatedRequest, res: Response) => {
+// ----------------------------------------------------------------------
+// Get order location
+// GET /api/orders/:id/location
+// ----------------------------------------------------------------------
+export const getAllOrderLocation = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
   try {
+    const rawUserId = (req as any).user?.id;
+    const userId = rawUserId ? Number(rawUserId) : undefined;
+
     const order = await prisma.order.findFirst({
-      where: { id: req.params.id as string, userId: req.user!.id },
-      select: { liveLocation: true, status: true }
+      where: {
+        id: req.params.id,
+        ...(userId ? { userId } : {}),
+      },
+      select: {
+        liveLocation: true,
+        status: true,
+      },
     });
-    
-    if (!order) return res.status(404).json({ message: 'Order not found' });
-    return res.json({ liveLocation: order.liveLocation, status: order.status });
-  } catch (error: any) {
-    return res.status(500).json({ message: 'Error getting order location', error: error.message });
+
+    if (!order) {
+      res.status(404).json({
+        success: false,
+        message: 'Order not found',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      data: order,
+    });
+  } catch (error) {
+    next(error);
   }
 };

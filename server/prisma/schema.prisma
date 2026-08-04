@@ -1,3 +1,4 @@
+
 generator client {
   provider = "prisma-client-js"
   output   = "../generated/prisma"
@@ -5,8 +6,8 @@ generator client {
 
 datasource db {
   provider = "postgresql"
- 
 }
+
 
 model User {
   id        Int       @id @default(autoincrement())

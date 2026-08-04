@@ -1,141 +1,140 @@
-import { Request, Response } from 'express';
-import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import { prisma } from '../config/db.js'; // Adjust this path to where your exported prisma instance lives
-
-// Global Helper: Check if user is admin
-const getAdminStatus = (email: string | null | undefined): boolean => {
-  if (!email) return false;
-  const adminEmailsString = process.env.ADMIN_EMAILS || '';
-  const adminEmails = adminEmailsString.toLowerCase().split(',').map(e => e.trim());
-  return adminEmails.includes(email.toLowerCase());
-};
-
+import {Request, Response} from "express"
+import { prisma } from "../config/prisma.js";
+import bcrypt from "bcrypt";
+import  jwt  from "jsonwebtoken";
 // Register
 // POST /api/auth/register
-export const register = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { email, name, password } = req.body;
 
-    // 1. Basic validation
-    if (!name || !email || !password) {
-      res.status(400).json({ message: 'Please provide all fields.' });
-      return;
+// Generate JWT token
+const generateToken = (id: string) => {
+    return jwt.sign({id},process.env.JWT_SECRET as string,{expiresIn: "30d"})
+}
+
+const getAdminStatus = (email: string | null | undefined): boolean => {
+    if(!email) return false;
+    const adminEmails = process.env.ADMIN_EMAILS ? process.env.ADMIN_EMAILS.split(",").map((e)=>e.trim().toLowerCase()) : [];
+    return adminEmails.includes(email.toLowerCase())
+}
+
+export const register = async (req:Request, res:Response) => {
+  try {
+    const { name, email, password, phone, avatar } = req.body;
+
+    // 1. Validate required fields
+    if (!name ||!email || !password) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Pls provide all fields.' 
+      });
     }
 
-    // 2. Check if user already exists based on your schema's @unique attribute
+    // 2. Check if user already exists
     const existingUser = await prisma.user.findUnique({
       where: { email: email.toLowerCase() },
     });
 
     if (existingUser) {
-      res.status(400).json({ message: 'A user with this email already exists.' });
-      return;
+      return res.status(400).json({ 
+        success: false, 
+        message: 'A user with this email already exists.' 
+      });
     }
 
-    // 3. Hash the user password securely
+
+    // 3. Hash the password
     const saltRounds = 10;
     const hashedPassword = await bcrypt.hash(password, saltRounds);
 
-    // 4. Create the user record matching your schema structure
-    const newUser = await prisma.user.create({
+    // 4. Create the new user in the database
+    const user = await prisma.user.create({
       data: {
+        name: name || null,
         email: email.toLowerCase(),
-        name, // optional string?
         password: hashedPassword,
+        phone: phone || "",
+        avatar: avatar || "",
       },
-      // Select fields to return so we don't leak the hashed password string back to the client
       select: {
         id: true,
-        email: true,
         name: true,
+        email: true,
+        phone: true,
+        avatar: true,
         createdAt: true,
-      }
-    });
-
-    // 5. Generate a JWT token for immediate session login
-    const jwtSecret = process.env.JWT_SECRET || 'fallback_secret_key';
-    const generateToken = jwt.sign(
-      { userId: newUser.id, email: newUser.email },
-      jwtSecret,
-      { expiresIn: '30d' } 
-    );
-
-    // 6. Check if user is admin using the global function
-    const isAdmin = getAdminStatus(newUser.email);
-
-    // 7. Return successful payload response
-    res.status(201).json({
-      message: 'User registered successfully!',
-      user: {
-        ...newUser,
-        isAdmin, // Combines the user data with their admin status safely
+        updatedAt: true,
+        // Excluding 'password' from the returned object for security
       },
-      generateToken,
+    });
+    const token = generateToken(user.id)
+    const userData: any = {...user};
+    delete userData.password;
+    userData.isAdmin = getAdminStatus(userData.email)
+
+    // 5. Send response
+    return res.status(201).json({
+      success: true,
+      message: 'User registered successfully.',
+      user: userData,
+      token
     });
 
   } catch (error) {
-    console.error('Registration Error:', error);
-    res.status(500).json({ message: 'Internal server error occurred during registration.' });
+    console.error('Error in register controller:', error);
+    return res.status(500).json({ 
+      success: false, 
+      message: 'Internal server error.' 
+    });
   }
 };
 
 // Login
 // POST /api/auth/login
-export const login = async (req: Request, res: Response): Promise<void> => {
+
+export const login = async (req:Request, res:Response) => {
   try {
     const { email, password } = req.body;
 
-    // 1. Basic validation
-    if (!email || !password) {
-      res.status(400).json({ message: 'Please provide both email and password.' });
-      return;
+    // 1. Validate required fields
+    if ( !email || !password) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Pls provide all fields.' 
+      });
     }
 
-    // 2. Fetch the user and include their relations
+    // 2. Check if user already exists
     const user = await prisma.user.findUnique({
-      where: { email: email.toLowerCase() },
-      include: { addresses: true }
+      where: { email: email.toLowerCase(), include: {addresses: true} },
     });
 
     if (!user) {
-      res.status(401).json({ message: 'Invalid email or password.' });
-      return;
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid email or password.' 
+      });
+    }
+    const ismatch = await bcrypt.compare(password, user.password)
+    if(ismatch){
+        return res.status(401).json({message: "Invalid email or password"})
     }
 
-    // 3. Verify password match
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
-      res.status(401).json({ message: 'Invalid email or password.' });
-      return;
-    }
 
-    // 4. Check if user is admin using the global helper function
-    const isAdmin = getAdminStatus(user.email);
+    const token = generateToken(user.id)
+    const userData: any = {...user};
+    delete userData.password;
+    userData.isAdmin = getAdminStatus(userData.email)
 
-    // 5. Generate the JWT token (Created first, before passing it below)
-    const jwtSecret = process.env.JWT_SECRET || 'fallback_secret_key';
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, isAdmin },
-      jwtSecret,
-      { expiresIn: '30d' }
-    );
-
-    // 6. Strip the sensitive hashed password string before sending the response
-    const { password: _, ...userWithoutPassword } = user;
-
-    // 7. Return successful payload response
-    res.status(200).json({
-      message: 'Logged in successfully!',
-      user: {
-        ...userWithoutPassword,
-        isAdmin,
-      },
-      token,
+    // 5. Send response
+    return res.json({
+      user: userData,
+      token
     });
 
   } catch (error) {
-    console.error('Login Error:', error);
-    res.status(500).json({ message: 'Internal server error occurred during login.' });
+    console.error('Error in register controller:', error);
+    return res.status(500).json({ 
+      success: false, 
+      message: 'Internal server error.' 
+    });
   }
 };

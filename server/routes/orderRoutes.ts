@@ -1,29 +1,40 @@
 import { Router } from 'express';
 import {
   createOrder,
-  getUserOrders, 
-  getOrder,
+  getUserOrders,
+  getAllOrders,
+  getOrders,
   updateOrderStatus,
-  getAllOrders,  
-  getOrderLocation
-} from '../controllers/orderController.js'; 
-import  auth  from '../middleware/auth.js'; 
-import  admin  from '../middleware/admin.js'; 
+  getAllOrderLocation,
+} from '../controllers/orderController.js'; // Adjust path to match your folder structure
+import { admin, protect } from '../middleware/auth.js';
+
+// If you have authentication/admin middleware, import them here:
+// import { authenticateUser, authorizeAdmin } from '../middleware/auth.js';
 
 const orderRouter = Router();
 
-// Base Route: /api/orders
-orderRouter.post( '/',auth, createOrder)     
-  orderRouter.get('/',auth, getUserOrders);    
+// ==========================================
+// Order Routes
+// ==========================================
 
-// Admin Route: /api/orders/all
-orderRouter.get( '/all',auth, admin, getAllOrders); 
+// POST /api/orders -> Create a new order
+orderRouter.post('/',protect, createOrder);
 
-// Specific Order Management Routes
-orderRouter.get('/:id', auth, getOrder);        
+// GET /api/orders -> Get all orders for the authenticated user (supports ?status= query filter)
+orderRouter.get('/',protect, getUserOrders);
 
-orderRouter.put('/:id/status', auth, admin, updateOrderStatus); 
+// GET /api/orders/all -> Get all orders (Admin route)
+// Note: Must be placed BEFORE dynamic routes like '/:id' to avoid path collision
+orderRouter.get('/all',protect,admin, getAllOrders);
 
-orderRouter.get('/:id/location', auth, getOrderLocation); 
+// GET /api/orders/:id -> Get a single order by ID
+orderRouter.get('/:id',protect,admin, getOrders);
+
+// GET /api/orders/:id/location -> Get live location & status for a single order
+orderRouter.get('/:id/location',protect, getAllOrderLocation);
+
+// PATCH /api/orders/:id/status -> Update status & append history for an order
+orderRouter.patch('/:id/status',protect,admin, updateOrderStatus);
 
 export default orderRouter;

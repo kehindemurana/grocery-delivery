@@ -1,7 +1,7 @@
-import {createTransport} from 'nodemailer'
+import nodemailer from "nodemailer";
 
 // Create a transporter using SMTP
-const transporter = createTransport({
+const transporter = nodemailer.createTransport({
   host: "smtp-relay.brevo.com",
   port: 587,
   auth: {
@@ -9,16 +9,14 @@ const transporter = createTransport({
     pass: process.env.SMTP_PASS,
   },
 });
+const sendMail = async({to,subject,body}:{to:string,subject:string,body:string}) => {
 
-const sendEmail = async({to, subject, body}: {to: string, subject: string, body: string})=>{
-  const response =  await transporter.sendMail({
-    from:`"Grocery Delivery" <${process.env.SENDER_EMAIL}>`,
-    to:'',
-    subject: 'Hello',
-    text:'Hello world',
-    html:"<b>Hello world?</b>"
-  })
-  return response
+const response = await transporter.sendMail({
+    from: 'process.env.SENDER_EMAIL', 
+    to: "", 
+    subject,
+    html: "<b>Hello world?</b>",
+})
+return response;
 }
-
-export default sendEmail
+export default sendMail;

@@ -1,71 +1,120 @@
-import express, { Request, Response } from 'express';
-import multer from 'multer';
-import path from 'path';
-import auth from '../middleware/auth.js';
-import admin from '../middleware/admin.js';
-import cloudinary from 'config/cloudinary.js';
+import express, { Request, Response, NextFunction } from "express";
+import multer from "multer";
+import { v2 as cloudinary } from "cloudinary";
 
 const uploadRouter = express.Router();
 
-// 1. Define where and how files should be saved
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, 'uploads/'); // Make sure this folder exists in your project root!
-  },
-  filename: (req, file, cb) => {
-    // Generates a unique name: fieldname-timestamp.extension (e.g., image-1718293821.jpg)
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, `${file.fieldname}-${uniqueSuffix}${path.extname(file.originalname)}`);
-  }
-});
+// 1. Configure Multer Memory Storage
+const storage = multer.memoryStorage();
 
-// 2. Filter to ensure only images are allowed
-const fileFilter = (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-  const allowedTypes = /jpeg|jpg|png|webp|gif/;
-  const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
-  const mimetype = allowedTypes.test(file.mimetype);
+// 2. File Filter (Restrict to images only)
+const fileFilter = (
+  _req: Request,
+  file: Express.Multer.File,
+  cb: multer.FileFilterCallback
+) => {
+  const allowedMimeTypes = [
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+  ];
 
-  if (extname && mimetype) {
-    return cb(null, true);
+  if (allowedMimeTypes.includes(file.mimetype)) {
+    cb(null, true);
   } else {
-    cb(new Error('Only images (.jpeg, .jpg, .png, .webp, .gif) are allowed!'));
+    cb(
+      new Error("Invalid file type. Only JPEG, JPG, PNG, and WEBP are allowed.")
+    );
   }
 };
 
-// 3. Initialize Multer configuration
+// 3. Initialize Multer upload instance (5MB size limit)
 const upload = multer({
-  storage: storage,
-  fileFilter: fileFilter,
-  limits: { fileSize: 5 * 1024 * 1024 } // Limit files to 5MB max
+  storage,
+  fileFilter,
+  limits: {
+    fileSize: 5 * 1024 * 1024, // 5MB
+  },
 });
 
-// 4. The upload endpoint (Protected: Auth + Admin required)
-// 'image' is the key/name expected from the frontend form data
-uploadRouter.post('/', auth, admin, upload.single('image'),async (req: Request, res: Response): void => {
-    try{
-  if (!req.file) {
-     return
-    res.status(400).json({ message: 'No file uploaded or file rejected by validation' });
-   
+// POST /api/upload
+// Handles single image uploads under the form field name "image"
+uploadRouter.post(
+  "/",
+  // Middleware: Multer execution wrapper with async/try-catch
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        upload.single("image")(req, res, (err) => {
+          if (err) {
+            return reject(err);
+          }
+          resolve();
+        });
+      });
+
+      next();
+    } catch (err: any) {
+      if (err instanceof multer.MulterError) {
+        if (err.code === "LIMIT_FILE_SIZE") {
+          return res.status(400).json({
+            success: false,
+            message: "File size exceeds the 5MB limit.",
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: err.message,
+        });
+      }
+
+      return res.status(400).json({
+        success: false,
+        message: err.message || "An error occurred during file upload.",
+      });
+    }
+  },
+  // Main Route Handler
+  async (req: Request, res: Response) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({
+          success: false,
+          message: "No image file provided.",
+        });
+      }
+
+      // 1. Convert the file buffer into a Data URI (Base64 string)
+      const b64 = req.file.buffer.toString("base64");
+      const dataURI = `data:${req.file.mimetype};base64,${b64}`;
+
+      // 2. Upload the Base64 Data URI directly using Cloudinary's SDK
+      const cloudinaryResult = await cloudinary.uploader.upload(dataURI, {
+        folder: "grocery-deliveryy",
+        resource_type: "auto",
+      });
+
+      // 3. Return the response with Cloudinary details
+      return res.status(200).json({
+        success: true,
+        message: "File uploaded successfully to Cloudinary.",
+        url: cloudinaryResult.secure_url,
+        public_id: cloudinaryResult.public_id,
+        file: {
+          originalname: req.file.originalname,
+          mimetype: req.file.mimetype,
+          size: req.file.size,
+        },
+      });
+    } catch (error: any) {
+      console.error("Error in upload controller:", error);
+      return res.status(500).json({
+        success: false,
+        message: error.message || "Internal server error during upload.",
+      });
+    }
   }
-  const b64 = Buffer.from(req.from(req.file.buffer).toString('base64'))
-  const dataURI = 'data:' + req.file.mimetype + 'base64' + b64;
-  const result = await cloudinary.uploader.upload(dataURI, {folder: 'grocery-delivery', 
-    resource_type: 'auto'
-  })
-  res.json({url:result.secure_url})
-
-  // Normalize path formatting backslashes for cross-platform safety
-  const filePath = req.file.path.replace(/\\/g, '/');
-
-  // Return the path string so the frontend can save it back to the product details setup
-  res.status(200).json({
-    message: 'Image uploaded successfully',
-    url: `/${filePath}` 
-  });
-   }catch(error: any){
-    res.status(500).json({message:error.message})
-   }
-});
+);
 
 export default uploadRouter;
