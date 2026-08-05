@@ -2,13 +2,22 @@
   "name": "server",
   "version": "1.0.0",
   "description": "",
+<<<<<<< HEAD
   "main": "server.ts",
+=======
+  "main": "dist/server.js",
+>>>>>>> 6ccebcf (Fix JSON formatting and resolve merge conflict markers in package.json)
   "type": "module",
   "scripts": {
     "postinstall": "prisma generate",
     "build": "prisma generate && tsc",
+<<<<<<< HEAD
     "start": "tsx server.ts",
     "server": "nodemon --exec tsx server.ts"
+=======
+    "start": "node dist/server.js",
+    "dev": "nodemon --exec tsx server.ts"
+>>>>>>> 6ccebcf (Fix JSON formatting and resolve merge conflict markers in package.json)
   },
   "keywords": [],
   "author": "",

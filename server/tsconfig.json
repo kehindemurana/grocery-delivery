@@ -3,10 +3,20 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+<<<<<<< HEAD
+=======
+    "outDir": "./dist",
+    "strict": true,
+>>>>>>> 6ccebcf (Fix JSON formatting and resolve merge conflict markers in package.json)
     "esModuleInterop": true,
     "strict": true,
     "skipLibCheck": true
   },
+<<<<<<< HEAD
   "include": ["**/*.ts"],
   "exclude": ["node_modules", "dist"]
+=======
+  "include": ["./**/*.ts"],
+  "exclude": ["node_modules"]
+>>>>>>> 6ccebcf (Fix JSON formatting and resolve merge conflict markers in package.json)
 }
