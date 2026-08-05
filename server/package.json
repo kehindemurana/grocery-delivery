@@ -5,13 +5,8 @@
   "main": "server.ts",
   "type": "module",
   "scripts": {
-<<<<<<< HEAD
-    "postinstall":"npx prisma generate",
-    "build": "tsc",
-=======
     "postinstall": "prisma generate",
     "build": "prisma generate && tsc",
->>>>>>> development
     "start": "tsx server.ts",
     "server": "nodemon --exec tsx server.ts"
   },
