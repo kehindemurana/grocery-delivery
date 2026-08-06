@@ -1,7 +1,10 @@
 {
   "name": "server",
   "version": "1.0.0",
+<<<<<<< HEAD
   "description": "",
+=======
+>>>>>>> e8bb856 (chore: update server configuration for vercel deployment)
   "main": "server.ts",
   "type": "module",
   "scripts": {
@@ -10,9 +13,12 @@
     "start": "node dist/server.js",
     "server": "nodemon --exec tsx server.ts"
   },
+<<<<<<< HEAD
   "keywords": [],
   "author": "",
   "license": "ISC",
+=======
+>>>>>>> e8bb856 (chore: update server configuration for vercel deployment)
   "dependencies": {
     "@prisma/adapter-neon": "^7.9.1",
     "@prisma/client": "^7.9.1",
